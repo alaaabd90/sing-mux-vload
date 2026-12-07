@@ -9,9 +9,9 @@ import (
 	"net/url"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/sagernet/sing/common/atomic"
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -25,11 +25,12 @@ const idleTimeout = 30 * time.Second
 var _ abstractSession = (*h2MuxServerSession)(nil)
 
 type h2MuxServerSession struct {
-	server  http2.Server
-	active  atomic.Int32
-	conn    net.Conn
-	inbound chan net.Conn
-	done    chan struct{}
+	server    http2.Server
+	active    atomic.Int32
+	conn      net.Conn
+	inbound   chan net.Conn
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func newH2MuxServer(conn net.Conn) *h2MuxServerSession {
@@ -38,8 +39,10 @@ func newH2MuxServer(conn net.Conn) *h2MuxServerSession {
 		inbound: make(chan net.Conn),
 		done:    make(chan struct{}),
 		server: http2.Server{
-			IdleTimeout:      idleTimeout,
-			MaxReadFrameSize: buf.BufferSize,
+			IdleTimeout:                  idleTimeout,
+			MaxReadFrameSize:             buf.BufferSize,
+			MaxConcurrentStreams:         1024,
+			MaxUploadBufferPerConnection: 16 << 20,
 		},
 	}
 	go func() {
@@ -56,7 +59,12 @@ func (s *h2MuxServerSession) ServeHTTP(writer http.ResponseWriter, request *http
 	defer s.active.Add(-1)
 	writer.WriteHeader(http.StatusOK)
 	conn := newHTTP2Wrapper(newHTTPConn(request.Body, writer), writer.(http.Flusher))
-	s.inbound <- conn
+	select {
+	case s.inbound <- conn:
+	case <-s.done:
+		_ = conn.Close()
+		return
+	}
 	select {
 	case <-conn.done:
 	case <-s.done:
@@ -82,11 +90,9 @@ func (s *h2MuxServerSession) NumStreams() int {
 }
 
 func (s *h2MuxServerSession) Close() error {
-	select {
-	case <-s.done:
-	default:
+	s.closeOnce.Do(func() {
 		close(s.done)
-	}
+	})
 	return s.conn.Close()
 }
 
@@ -198,6 +204,9 @@ func (s *h2MuxClientSession) MarkDead(conn *http2.ClientConn) {
 }
 
 func (s *h2MuxClientSession) Open() (net.Conn, error) {
+	if s.IsClosed() {
+		return nil, net.ErrClosed
+	}
 	pipeInReader, pipeInWriter := io.Pipe()
 	request := &http.Request{
 		Method: http.MethodConnect,
