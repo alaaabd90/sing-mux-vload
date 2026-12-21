@@ -11,3 +11,7 @@ Validation: `go test ./...` on Windows and `go test -race ./...` on Linux, inclu
 ## sing-box 1.14.9
 
 The exact upstream 1.14.9 tag still declares bc4e03cf6f04. No runtime source changes are required. Revalidate native and Linux race coverage for this checkpoint; keep the lazy-handshake and keepalive regressions and the separate Android application patches.
+
+## sing-box 1.14.10
+
+Upstream still pins bc4e03cf6f04. The runtime source stays unchanged. The compatibility workflow runs Go tests on Windows and Linux and race tests on Linux.
